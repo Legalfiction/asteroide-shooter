@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ruimte Verdediger</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* Voorkomt scrollen op mobiel */
+            user-select: none;
+        }
+
+        #gameCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #uiLayer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        #scoreBoard {
+            color: #00ffcc;
+            font-size: 24px;
+            padding: 20px;
+            font-weight: bold;
+            text-shadow: 0 0 10px #00ffcc;
+        }
+
+        #startScreen, #gameOverScreen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.85);
+            padding: 40px;
+            border-radius: 15px;
+            border: 2px solid #00ffcc;
+            box-shadow: 0 0 20px rgba(0, 255, 204, 0.3);
+            backdrop-filter: blur(5px);
+        }
+
+        h1 {
+            color: #fff;
+            margin: 0 0 20px 0;
+            font-size: 36px;
+            text-transform: uppercase;
+            letter-spacing: 3px;
+        }
+
+        p {
+            color: #aaa;
+            margin-bottom: 30px;
+            font-size: 18px;
+        }
+
+        button {
+            background: linear-gradient(45deg, #00ccaa, #00ffcc);
+            border: none;
+            padding: 15px 40px;
+            color: #000;
+            font-size: 20px;
+            font-weight: bold;
+            border-radius: 30px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            text-transform: uppercase;
+        }
+
+        button:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 15px #00ffcc;
+        }
+
+        button:active {
+            transform: scale(0.95);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        #finalScore {
+            font-size: 48px;
+            color: #fff;
+            display: block;
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Canvas voor het renderen van de game -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI Overlay -->
+    <div id="uiLayer">
+        <div id="scoreBoard">Score: <span id="scoreValue">0</span></div>
+    </div>
+
+    <!-- Start Scherm -->
+    <div id="startScreen">
+        <h1>Ruimte Verdediger</h1>
+        <p>Bestuur met muis of touch.<br>Klik/Tik om te schieten.</p>
+        <button id="startBtn">Start Missie</button>
+    </div>
+
+    <!-- Game Over Scherm -->
+    <div id="gameOverScreen" class="hidden">
+        <h1>Missie Mislukt</h1>
+        <p>Je schip is vernietigd.</p>
+        <span id="finalScore">0</span>
+        <button id="restartBtn">Opnieuw Proberen</button>
+    </div>
+
+    <script>
+        /**
+         * Game Configuratie en Status
+         */
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // UI Elementen
+        const scoreEl = document.getElementById('scoreValue');
+        const startScreen = document.getElementById('startScreen');
+        const gameOverScreen = document.getElementById('gameOverScreen');
+        const finalScoreEl = document.getElementById('finalScore');
+        const startBtn = document.getElementById('startBtn');
+        const restartBtn = document.getElementById('restartBtn');
+
+        // Game status variabelen
+        let gameActive = false;
+        let score = 0;
+        let frameCount = 0;
+        let difficultyMultiplier = 1;
+        
+        // Audio Context (wordt geïnitialiseerd bij eerste interactie)
+        let audioCtx;
+
+        // Objecten arrays
+        let bullets = [];
+        let asteroids = [];
+        let particles = [];
+        let stars = [];
+
+        // Speler object
+        const player = {
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 50,
+            speed: 0.1, // Interpolatie snelheid voor vloeiende beweging
+            targetX: 0,
+            targetY: 0,
+            color: '#00ffcc',
+            canShoot: true,
+            lastShot: 0,
+            shootDelay: 150 // ms tussen schoten
+        };
+
+        /**
+         * Initialisatie en Event Listeners
+         */
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            // Reset speler positie naar midden onder bij resize
+            if (!gameActive) {
+                player.x = canvas.width / 2;
+                player.y = canvas.height - 100;
+                player.targetX = player.x;
+                player.targetY = player.y;
+            }
+            generateStars();
+        }
+
+        window.addEventListener('resize', resize);
+
+        // Muis beweging
+        window.addEventListener('mousemove', (e) => {
+            if (!gameActive) return;
+            player.targetX = e.clientX;
+            player.targetY = e.clientY;
+        });
+
+        // Muis klikken (schieten)
+        window.addEventListener('mousedown', (e) => {
+            if (gameActive) tryShoot();
+        });
+
+        // Touch beweging (Mobiel)
+        window.addEventListener('touchmove', (e) => {
+            if (!gameActive) return;
+            e.preventDefault();
+            const touch = e.touches[0];
+            player.targetX = touch.clientX;
+            // Iets boven de vinger plaatsen zodat je het schip ziet
+            player.targetY = touch.clientY - 50; 
+        }, { passive: false });
+
+        // Touch start (schieten)
+        window.addEventListener('touchstart', (e) => {
+            if (gameActive) {
+                const touch = e.touches[0];
+                player.targetX = touch.clientX;
+                player.targetY = touch.clientY - 50;
+                tryShoot();
+            }
+        }, { passive: false });
+
+        startBtn.addEventListener('click', startGame);
+        restartBtn.addEventListener('click', startGame);
+
+        /**
+         * Audio Systeem (Synthesizer)
+         * Geen externe bestanden nodig
+         */
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+            
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            if (type === 'shoot') {
+                // Pew pew geluid (Hoge frequentie die snel zakt)
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(110, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'explosion') {
+                // Explosie geluid (Zaagtand met snelle decay)
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(100, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.3);
+            }
+        }
+
+        /**
+         * Game Logica
+         */
+        function startGame() {
+            initAudio();
+            startScreen.classList.add('hidden');
+            gameOverScreen.classList.add('hidden');
+            
+            gameActive = true;
+            score = 0;
+            scoreEl.innerText = score;
+            difficultyMultiplier = 1;
+            
+            // Reset lijsten
+            bullets = [];
+            asteroids = [];
+            particles = [];
+            
+            // Reset speler
+            player.x = canvas.width / 2;
+            player.y = canvas.height - 100;
+            player.targetX = player.x;
+            player.targetY = player.y;
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function gameOver() {
+            gameActive = false;
+            playSound('explosion');
+            // Maak een grote explosie waar de speler was
+            createParticles(player.x, player.y, '#00ffcc', 50);
+            
+            setTimeout(() => {
+                finalScoreEl.innerText = score;
+                gameOverScreen.classList.remove('hidden');
+            }, 1000);
+        }
+
+        function tryShoot() {
+            const now = Date.now();
+            if (now - player.lastShot > player.shootDelay) {
+                bullets.push({
+                    x: player.x,
+                    y: player.y - 20,
+                    radius: 4,
+                    color: '#ff0055',
+                    speed: 15
+                });
+                playSound('shoot');
+                player.lastShot = now;
+            }
+        }
+
+        function spawnAsteroid() {
+            // Hoe hoger de score, hoe vaker asteroïden
+            const spawnRate = Math.max(20, 60 - Math.floor(score / 50)); 
+            
+            if (frameCount % spawnRate === 0) {
+                const size = Math.random() * 30 + 20; // Grootte tussen 20 en 50
+                asteroids.push({
+                    x: Math.random() * (canvas.width - size * 2) + size,
+                    y: -100,
+                    radius: size,
+                    speed: (Math.random() * 2 + 2) * difficultyMultiplier, // Snelheid neemt toe
+                    vertices: Math.floor(Math.random() * 5) + 7, // Voor 'rots' vorm
+                    rotation: 0,
+                    rotationSpeed: (Math.random() - 0.5) * 0.1,
+                    color: `hsl(${Math.random() * 40 + 200}, 20%, ${Math.random() * 40 + 40}%)` // Blauw-grijze tinten
+                });
+            }
+        }
+
+        function createParticles(x, y, color, amount = 10) {
+            for (let i = 0; i < amount; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 10,
+                    vy: (Math.random() - 0.5) * 10,
+                    life: 1.0,
+                    color: color
+                });
+            }
+        }
+
+        // Achtergrond sterren genereren
+        function generateStars() {
+            stars = [];
+            for(let i = 0; i < 150; i++) {
+                stars.push({
+                    x: Math.random() * canvas.width,
+                    y: Math.random() * canvas.height,
+                    size: Math.random() * 2,
+                    speed: Math.random() * 0.5 + 0.1
+                });
+            }
+        }
+
+        /**
+         * Render & Update Loop
+         */
+        function drawPlayer() {
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            
+            // Het schip kantelt iets op basis van beweging naar links/rechts
+            const tilt = (player.targetX - player.x) * 0.002;
+            ctx.rotate(Math.max(-0.3, Math.min(0.3, tilt)));
+
+            // Schip Lichaam
+            ctx.beginPath();
+            ctx.moveTo(0, -30); // Neus
+            ctx.lineTo(20, 20); // Rechtsachter
+            ctx.lineTo(0, 10);  // Midden
+            ctx.lineTo(-20, 20); // Linksachter
+            ctx.closePath();
+            ctx.fillStyle = player.color;
+            ctx.fill();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Motor Vlam
+            ctx.beginPath();
+            ctx.moveTo(-10, 20);
+            ctx.lineTo(0, 35 + Math.random() * 10);
+            ctx.lineTo(10, 20);
+            ctx.closePath();
+            ctx.fillStyle = '#00ffff';
+            ctx.globalAlpha = 0.6;
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        function drawAsteroid(ast) {
+            ctx.save();
+            ctx.translate(ast.x, ast.y);
+            ctx.rotate(ast.rotation);
+            
+            ctx.beginPath();
+            for (let i = 0; i < ast.vertices; i++) {
+                const angle = (i / ast.vertices) * Math.PI * 2;
+                // Varieer de straal iets voor een rotsachtig effect
+                const r = ast.radius + (i % 2 === 0 ? 5 : -5); 
+                ctx.lineTo(Math.cos(angle) * r, Math.sin(angle) * r);
+            }
+            ctx.closePath();
+            ctx.fillStyle = ast.color;
+            ctx.fill();
+            ctx.strokeStyle = '#aaa';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            ctx.restore();
+        }
+
+        function gameLoop() {
+            if (!gameActive) return;
+
+            // Scherm wissen
+            ctx.fillStyle = 'rgba(5, 5, 5, 0.4)'; // Trail effect
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Sterren update & draw
+            ctx.fillStyle = '#fff';
+            stars.forEach(star => {
+                star.y += star.speed * (difficultyMultiplier * 2);
+                if(star.y > canvas.height) star.y = 0;
+                ctx.beginPath();
+                ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // Speler beweging (Vloeiende achtervolging van muis/touch)
+            player.x += (player.targetX - player.x) * 0.15;
+            player.y += (player.targetY - player.y) * 0.15;
+            
+            // Speler grenzen
+            player.x = Math.max(20, Math.min(canvas.width - 20, player.x));
+            player.y = Math.max(20, Math.min(canvas.height - 20, player.y));
+
+            drawPlayer();
+
+            // Kogels
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                let b = bullets[i];
+                b.y -= b.speed;
+                
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+                ctx.fillStyle = b.color;
+                ctx.fill();
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = b.color;
+
+                if (b.y < -50) bullets.splice(i, 1);
+                ctx.shadowBlur = 0;
+            }
+
+            // Asteroïden spawnen en updaten
+            spawnAsteroid();
+            
+            for (let i = asteroids.length - 1; i >= 0; i--) {
+                let ast = asteroids[i];
+                ast.y += ast.speed;
+                ast.rotation += ast.rotationSpeed;
+
+                drawAsteroid(ast);
+
+                // Speler botsing detectie
+                const dx = player.x - ast.x;
+                const dy = player.y - ast.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance < ast.radius + 20) { // Simpele cirkelbotsing
+                    gameOver();
+                    return; 
+                }
+
+                // Kogel botsing detectie
+                for (let j = bullets.length - 1; j >= 0; j--) {
+                    let b = bullets[j];
+                    const bdx = b.x - ast.x;
+                    const bdy = b.y - ast.y;
+                    const bDist = Math.sqrt(bdx * bdx + bdy * bdy);
+
+                    if (bDist < ast.radius + b.radius) {
+                        // RAAK!
+                        playSound('explosion');
+                        createParticles(ast.x, ast.y, ast.color);
+                        
+                        score += 10;
+                        scoreEl.innerText = score;
+                        
+                        // Moeilijkheidsgraad verhogen elke 100 punten
+                        if (score % 100 === 0) difficultyMultiplier += 0.1;
+
+                        asteroids.splice(i, 1);
+                        bullets.splice(j, 1);
+                        break; // Stop loop voor deze kogel
+                    }
+                }
+
+                // Verwijder als buiten scherm
+                if (ast.y > canvas.height + 100) {
+                    asteroids.splice(i, 1);
+                    // Geen straf voor missen, tenzij je dat wilt toevoegen
+                }
+            }
+
+            // Deeltjes (Explosies)
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.03;
+
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                } else {
+                    ctx.globalAlpha = p.life;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.globalAlpha = 1.0;
+                }
+            }
+
+            frameCount++;
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start de setup
+        resize();
+        generateStars();
+
+    </script>
+</body>
+</html>
